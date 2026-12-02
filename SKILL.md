@@ -240,9 +240,34 @@ stores can install the theme.
   "description": "…",
   "author": "You",
   "shopTypes": ["ecommerce", "restaurant", "business"],
+  "routeOverrides": ["/cart", "/login", "/orders", "/account", "/blog"],
   "variables": { "color-primary": "#f5421e", "heroTitle": "…", "showBlog": true }
 }
 ```
+
+**`routeOverrides`** — declare the automatic routes your theme implements. The
+platform owns a set of routes and serves its own page for each unless you claim
+it:
+
+```
+/cart  /blog  /checkout  /account  /orders  /library  /payment  /invoice
+/settings  /login  /logout  /privacy-policy  /terms  /about-us  /return-policy
+```
+
+Claiming one hands the **whole subtree** to your theme. Two rules that bite:
+
+- **Only list a route you implement.** The platform stops falling back the
+  moment you list it, so a claimed route with no page renders nothing.
+- `/orders` also covers `/orders/:id`, and `/blog` covers `/blog/:slug`.
+
+Minimum for a theme with the usual pages:
+
+```json
+"routeOverrides": ["/cart", "/login", "/orders", "/account", "/blog"]
+```
+
+Digital themes add `"/library"`. Only add `"/about-us"`, `"/terms"` or
+`"/privacy-policy"` if you ship those pages.
 
 **`salesive.form.json`** (optional) — the merchant-facing editor: `pages[] →
 sections[] → fields[]`. **Every editable variable should have a matching field
@@ -252,6 +277,7 @@ here** (a field `id` *is* the variable name). Field types:
 - `media` — `mediaType`: `image|video|file`; `multiple`, `minItems`, `maxItems`.
 - `color` — hex default.
 - `select` — `selectType`: `text|boolean|number`; `options:[{label,value}]`; `multiple`.
+- `appBlocks` — a slot where the merchant places app widgets. See §7.
 
 ```json
 { "id": "heroTitle", "type": "text", "inputType": "text",
@@ -292,9 +318,115 @@ Use `react-router`. Cover the storefront surfaces (the platform treats some as
 `/blog/:slug`, and a `*` NotFound. Add a `ScrollManager` that scrolls to top on
 path change and to `#hash` anchors (retry once after content settles).
 
+Declare what you implement in `routeOverrides` (§4). A route you render but do
+not claim is dead code; a route you claim but do not render is a blank page.
+
 ---
 
-## 7. Shopper auth — Google + email OTP  ⚠️ read this carefully
+## 7. Extensions — app blocks, embeds and scripts
+
+Apps extend a theme without the merchant editing code. Three surfaces, and they
+differ in **who places the app's code**:
+
+| Surface | Who places it | Where |
+|---|---|---|
+| **App embed** | The merchant, one toggle | Head of every page |
+| **App block** | The merchant, per slot, in the editor's **Apps** page | Wherever the theme put a slot |
+| **Script** | The app, via the scripts API | Head, wherever its selector points |
+
+A theme's job is the **app block slot**. An embed and a script need no theme
+work at all: the platform injects them.
+
+### The Apps page
+
+A theme gets an **Apps** page in the merchant editor by declaring `appBlocks`
+fields. Ship three, in a page of their own:
+
+```json
+{
+  "page": "apps",
+  "title": "App widgets",
+  "sections": [{
+    "id": "app-blocks",
+    "title": "App widgets",
+    "description": "Widgets from apps you installed, placed where shoppers will see them.",
+    "fields": [
+      { "id": "appBlocksProduct", "type": "appBlocks", "label": "Below the buy options on a product page" },
+      { "id": "appBlocksCart", "type": "appBlocks", "label": "In the cart, under the checkout button" },
+      { "id": "appBlocksOrderSuccess", "type": "appBlocks", "label": "After a finished order" }
+    ]
+  }]
+}
+```
+
+The saved value is an **array** of placements, so the matching
+`salesive.config.json` default is `[]`:
+
+```json
+"appBlocksProduct": [], "appBlocksCart": [], "appBlocksOrderSuccess": []
+```
+
+### The slot component
+
+The storefront injects `window.SALESIVE_APPS.blocks` (the manifest) and
+`window.SALESIVE_CONFIG.variables[name]` (the placements), **only when the store
+has at least one block**. So the component must be safe before they exist, and
+must render **nothing at all** when the slot is empty. An empty wrapper with
+margins is the most common bug: it leaves a gap on every store with no apps.
+
+```jsx
+// src/components/AppBlockSlot.jsx
+const manifest = () => (typeof window !== "undefined" && window.SALESIVE_APPS?.blocks) || {};
+const placedList = (name) => (typeof window !== "undefined" && window.SALESIVE_CONFIG?.variables?.[name]) || [];
+const json = (v) => { try { return JSON.stringify(v && typeof v === "object" ? v : {}); } catch { return "{}"; } };
+
+export default function AppBlockSlot({ name, context = {}, className = "" }) {
+  const raw = placedList(name);
+  const placed = (Array.isArray(raw) ? raw : []).filter(
+    (item) => item && typeof item.block === "string" && manifest()[item.block],
+  );
+  if (!placed.length) return null;
+
+  return (
+    <div className={`salesive-app-blocks ${className}`.trim()}>
+      {placed.map((item, i) => (
+        <div
+          key={item.id || `${item.block}-${i}`}
+          data-salesive-app-block={item.block}
+          data-salesive-block-settings={json(item.settings)}
+          data-salesive-block-context={json(context)}
+        />
+      ))}
+    </div>
+  );
+}
+```
+
+Place it where the merchant's choice belongs:
+
+```jsx
+<AppBlockSlot name="appBlocksProduct" context={{ productId: item?._id }} className="mt-6" />
+<AppBlockSlot name="appBlocksCart" className="mt-4" />
+<AppBlockSlot name="appBlocksOrderSuccess" context={{ orderId }} />
+```
+
+`context` is how a block knows which product or order it is on. A block with no
+context gets `{}` and must not assume one exists.
+
+If the theme already depends on `salesive-dev-tools`, `<SalesiveAppBlocks
+value={...} context={...} />` does the same thing; `hasAppBlock(key)` tells you
+whether to reserve layout space. See the docs' **Theme extensions** page.
+
+### Verify it
+
+1. With no app installed, the slot renders nothing and leaves **no wrapper**.
+2. Install an app with a block, place it in the editor's Apps page, reload: the
+   placeholder carries `data-salesive-app-block="<slug>/<key>"`.
+3. Uninstall: the slot disappears, again with no wrapper and no gap.
+
+---
+
+## 8. Shopper auth — Google + email OTP  ⚠️ read this carefully
 
 The flows (all via `salesive-api-axios` `auth`):
 
@@ -346,7 +478,7 @@ object has `name`, `email`, `avatar` (Google photo — render with
 
 ---
 
-## 8. The chat widget
+## 9. The chat widget
 
 The Salesive chat bubble auto-injects from `salesive.shop/widget.js` at runtime —
 **present in local dev too**, but it loads **asynchronously** and only on its
@@ -363,7 +495,7 @@ retry timer on cleanup.
 
 ---
 
-## 9. Branding & boot
+## 10. Branding & boot
 
 - `index.html`: inline a **boot loader** overlay (painted before the JS bundle),
   dismissed in `main.jsx` after React mounts. Its job is **functional, not just
@@ -380,7 +512,7 @@ retry timer on cleanup.
 
 ---
 
-## 10. Design quality — don't ship generic
+## 11. Design quality — don't ship generic
 
 Themes are judged on craft. Invoke the **frontend-design** skill for visual
 work. Principles that worked:
@@ -399,7 +531,7 @@ work. Principles that worked:
 
 ---
 
-## 11. Content honesty (non-negotiable)
+## 12. Content honesty (non-negotiable)
 
 You're building for real merchants. **Never fabricate claims.** No invented
 discount percentages, fake "free shipping over $X", or testimonials presented as
@@ -413,7 +545,7 @@ message re-shows it, suppressed while other overlays are open.)
 
 ---
 
-## 12. Verifying your work
+## 13. Verifying your work
 
 You can't trust "it compiles." Run it.
 
@@ -454,7 +586,7 @@ default lets it expand past the container).
 
 ---
 
-## 13. Deploy
+## 14. Deploy
 
 ```bash
 salesive validate            # required fields, name format, semver, variables
@@ -468,7 +600,7 @@ deploying. Commit/push and deploy only when the user asks.
 
 ---
 
-## 14. Definition of done
+## 15. Definition of done
 
 - [ ] `npx eslint src/` and `npm run build` both clean.
 - [ ] No hardcoded store-specific text/colors/currency — all config-driven with
@@ -480,6 +612,10 @@ deploying. Commit/push and deploy only when the user asks.
       look intentional.
 - [ ] Verified in a real browser (screenshot/CDP), not just compiled.
 - [ ] `salesive.config.json` ⇄ `salesive.form.json` defaults in sync.
+- [ ] `routeOverrides` lists every automatic route you implement, and **nothing
+      you do not** (`/orders` and `/blog` cover their `:id` subtrees).
+- [ ] Three `appBlocks` fields exist with `[]` defaults, each slot renders
+      nothing at all when empty, and no slot leaves a wrapper or a gap.
 - [ ] You did **not** kill the user's dev server.
 
 ---
