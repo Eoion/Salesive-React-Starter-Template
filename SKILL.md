@@ -120,28 +120,21 @@ index.html            # boot loader, widget pre-theme, fonts
 
 ## 2. The data contract (`salesive-api-axios`)
 
-**You do not create the ghost session.** The store API does it for you, in an
-`autoGhost` middleware mounted on `/cart`, `/wishlist`, `/orders`, `/reviews`,
-`/comments` and `/newsletter`:
+**You do not create the guest session.** The Store API handles it: a visitor who
+writes without a token (add to cart, save a wishlist item, post a review) is
+given an anonymous guest session automatically, and a read without a token is
+served without one. So there is no `createGhost()` call to make and no session
+bootstrap to write.
 
-- **A write with no token** (POST/PUT/PATCH/DELETE) mints a ghost `User` with
-  `role: "ghost"`, plus a `Customer` row for the shop, and hands the request a
-  token. It recognises the same device on later requests by the visitor id the
-  storefront sends, so one visitor is one ghost.
-- **A read with no token** (GET) never mints anything. It only re-authenticates a
-  ghost that already exists, so a browser that drops the cross-site `jwt` cookie
-  still sees the cart it just filled.
-
-So `auth.createGhost()` is not part of a theme's job any more, and neither is a
-`ensureSession` wrapper that calls it. The SDK sends the visitor id and the API
-decides. Keep the retry, and keep unwrapping in one place.
+Keep one `src/lib/salesive.js` that wraps the SDK, unwraps in one place, and
+retries once on 401.
 
 ```js
 import { auth, products, cart, orders, blogs } from "salesive-api-axios";
 
 const unwrap = (res) => res?.data?.data ?? res?.data ?? null;
 
-// Retry once on auth failure: the server may have rotated the ghost.
+// Retry once on auth failure: the server may have rotated the session.
 async function withSession(fn) {
   try { return await fn(); }
   catch (err) {
@@ -161,9 +154,9 @@ export const getCart = () => withSession(() => cart.get().then(unwrap));
 export const checkout = () => withSession(() => orders.createFromCart().then(unwrap));
 ```
 
-**Sign-in detection is by `role`, never by token presence.** A ghost holds a real
-token, so "has a token" is not "is signed in". `GET /auth/me` nests the shopper at
-`data.data.user`; treat `role: "ghost"` (and `guest`) as signed out. See §8.
+**Sign-in detection is by `role`, never by token presence.** An anonymous guest
+session is still a session, so "has a token" is not "is signed in". `GET
+/auth/me` returns the shopper under `data.user` with a `role`. See §8.
 
 **Shape notes (the API is loosely typed — always guard):**
 - `products.list` → `{ products, pagination, statistics, catalogType }`.
@@ -462,31 +455,33 @@ The flows (all via `salesive-api-axios` `auth`):
   `auth.resendOtp({ email })` to resend.
 - **Google**: `GET /auth/google?redirect=false` (`auth.getGoogleAuth()`) returns
   `data.data.url` — the real consent URL carrying shop + callback **state**.
-  Show a loading state, then `window.location = url`. The **callback is handled
-  by the backend automatically** (cookie-backed, `withCredentials`), so on
-  return you just call `auth.me()` — there's no token to parse from the URL.
+  Show a loading state, then `window.location = url`. The **callback completes
+  on the server** (cookie-backed, `withCredentials`), so on return you just call
+  `auth.me()` — there is no token to parse from the URL.
   (In *local* dev the callback redirects to the store's configured production
   URL from the OAuth state, so the full round-trip only completes on a deploy.)
 
-### ⚠️ The detection gotcha that WILL bite you
+### Detecting a signed-in shopper
 
-`GET /auth/me` nests the shopper at **`data.data.user`** (not `data.data`), and a
-**guest/ghost session has `role: "ghost"` with NO `isGuest` field**. So:
-
-- **Do NOT detect "logged in" by token presence** — ghosts have tokens too. The
-  docs' Route Protection example (`localStorage.getItem("salesive_token")`) is
-  **wrong** (wrong key *and* wrong logic) and produces "signed in as guest".
-- **Detect by `role`**: unwrap `.user`, and treat the session as a real shopper
-  only when `role` is present and **not** in `{ghost, guest}`.
+Ask the server. `GET /auth/me` answers with the shopper and a `role`; a guest
+session is `role: "guest"`. The presence of a token means nothing, because a
+guest session has one from the first cart write.
 
 ```js
-const GUEST_ROLES = new Set(["ghost", "guest"]);
-const unwrapUser = (res) => { const p = res?.data?.data ?? res?.data; return p?.user ?? p ?? null; };
-export const isRealUser = (u) => Boolean(u) && !!u.role && !GUEST_ROLES.has(String(u.role).toLowerCase());
+const GUEST_ROLES = new Set(["guest", "ghost"]);
+const unwrapUser = (res) => res?.data?.data ?? res?.data;
+
+export const isRealUser = (u) =>
+  Boolean(u) && !!u.role && !GUEST_ROLES.has(String(u.role).toLowerCase());
 
 export async function getCurrentUser() {
-  try { const u = unwrapUser(await auth.me()); return isRealUser(u) ? u : null; }
-  catch { return null; }
+  try {
+    const p = unwrapUser(await auth.me());
+    const user = p?.user ?? p ?? null;
+    return isRealUser(user) ? user : null;
+  } catch {
+    return null; // 401: no session at all
+  }
 }
 export async function startGoogleLogin() {
   const res = await auth.getGoogleAuth();
@@ -494,8 +489,16 @@ export async function startGoogleLogin() {
   if (!url) throw new Error("Couldn't start Google sign-in.");
   return url; // redirect the browser here
 }
-export async function logout() { clearSession(); await ensureSession(); } // re-ghost so cart keeps working
+export async function logout() {
+  try { await auth.logout?.(); } catch { /* ignore */ }
+  clearSession();
+  // The next add-to-cart starts a fresh guest session on its own.
+}
 ```
+
+Do not gate UI on `localStorage.getItem(...)`. See
+[Route Protection](https://docs.salesive.com/routing#route-protection) for the
+same example.
 
 Wrap this in an `AuthContext` that bootstraps `getCurrentUser()` once on mount,
 exposes `{ user, isAuthed, openLogin, logout, completeLogin }`, and a shared
@@ -572,10 +575,10 @@ Principles that held up across every theme in the batch:
 - Keep all copy **config-driven with generic defaults** so it reads well for any
   store in the category, never just your test shop.
 
-**Derive tokens from config, and never let a colour helper throw.** A theme that
-reads a merchant colour must validate it before use: a missing or malformed hex
-is common, and a contrast helper called with `undefined` blanks the whole
-storefront inside the error boundary. Fall back to a designed value.
+**Derive tokens from config, and never let a colour helper throw.** A merchant
+colour can be missing or malformed. Validate it before use and fall back to a
+designed value: a helper called with `undefined` throws, and an uncaught throw in
+a theme takes the whole storefront down to its error screen.
 
 ---
 
@@ -654,8 +657,8 @@ deploying. Commit/push and deploy only when the user asks.
 - [ ] No hardcoded store-specific text/colors/currency — all config-driven with
       generic defaults; identity from `storeIdentity`.
 - [ ] Every nav/footer/CTA link resolves; no fabricated claims.
-- [ ] Auth (if added) detects login by **role**, not token presence; ghost reads
-      as logged-out; avatar/name/email render for real users.
+- [ ] Auth (if added) detects sign-in by **role**, not token presence; a guest
+      session reads as logged out; avatar/name/email render for real users.
 - [ ] Catalog, product, cart, search, empty/loading/404/broken-image states all
       look intentional.
 - [ ] Verified in a real browser (screenshot/CDP), not just compiled.
