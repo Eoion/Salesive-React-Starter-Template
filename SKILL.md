@@ -68,10 +68,15 @@ Two libraries do the heavy lifting:
 ## 1. Project setup
 
 ```bash
-# scaffold (templates: react-vite | react-router)
-salesive init --name my-theme --template react-vite
+# Scaffold. Vite and React are the only supported build tool and framework, and
+# init prompts for them when you leave the flags off, so pass both if scripting.
+salesive init --name my-theme --build-tool vite --framework react
 npm install salesive-api-axios salesive-dev-tools
 ```
+
+Other flags: `--current` scaffolds into the current directory, `--force`
+overwrites an existing one, `--package-manager npm|yarn|bun|pnpm`. There is no
+`--template` flag.
 
 **vite.config.js** — register the dev plugin (it's auto-disabled in prod builds):
 
@@ -115,37 +120,36 @@ index.html            # boot loader, widget pre-theme, fonts
 
 ## 2. The data contract (`salesive-api-axios`)
 
-Every protected call needs a session. Create a **ghost** lazily, dedupe
-concurrent attempts, retry once on 401/403, and always unwrap
-`res.data.data ?? res.data`. Wrap the SDK in one `src/lib/salesive.js` so the
-whole app shares this — never call the SDK raw from components.
+**You do not create the ghost session.** The store API does it for you, in an
+`autoGhost` middleware mounted on `/cart`, `/wishlist`, `/orders`, `/reviews`,
+`/comments` and `/newsletter`:
+
+- **A write with no token** (POST/PUT/PATCH/DELETE) mints a ghost `User` with
+  `role: "ghost"`, plus a `Customer` row for the shop, and hands the request a
+  token. It recognises the same device on later requests by the visitor id the
+  storefront sends, so one visitor is one ghost.
+- **A read with no token** (GET) never mints anything. It only re-authenticates a
+  ghost that already exists, so a browser that drops the cross-site `jwt` cookie
+  still sees the cart it just filled.
+
+So `auth.createGhost()` is not part of a theme's job any more, and neither is a
+`ensureSession` wrapper that calls it. The SDK sends the visitor id and the API
+decides. Keep the retry, and keep unwrapping in one place.
 
 ```js
-import { auth, products, cart, orders, blogs, api } from "salesive-api-axios";
+import { auth, products, cart, orders, blogs } from "salesive-api-axios";
 
-const TOKEN_KEY = "SALESIVE_ACCESS_TOKEN";
-const getToken = () => { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } };
-const clearSession = () => { try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem("SALESIVE_AUTH_MODE"); } catch {} };
+const unwrap = (res) => res?.data?.data ?? res?.data ?? null;
 
-let ghostPromise = null;
-export async function ensureSession() {
-  if (getToken()) return;
-  if (!ghostPromise) ghostPromise = auth.createGhost().catch(() => {}).finally(() => (ghostPromise = null));
-  await ghostPromise;
-}
-
-// retry once after refreshing the ghost on auth failure
+// Retry once on auth failure: the server may have rotated the ghost.
 async function withSession(fn) {
-  await ensureSession();
   try { return await fn(); }
   catch (err) {
     const s = err?.response?.status;
-    if (s === 401 || s === 403) { clearSession(); await ensureSession(); return await fn(); }
+    if (s === 401 || s === 403) return await fn();
     throw err;
   }
 }
-
-const unwrap = (res) => res?.data?.data ?? res?.data ?? null;
 
 export const listProducts = (p = {}) => withSession(() => products.list(p).then(unwrap));
 export const getProduct   = (idOrSlug) => withSession(() => products.getById(idOrSlug).then(unwrap));
@@ -153,8 +157,13 @@ export const listCategories = () => withSession(() => products.listCategories().
   .then((d) => (Array.isArray(d) ? d : d?.categories || []).filter((c) => !c.deleted)); // hide soft-deleted
 export const getCart = () => withSession(() => cart.get().then(unwrap));
 // cart.addItem({ productId, variantId?, quantity }) | services: { serviceId, selectedAddons? }
+// digital: { productId } only, and a digital item is read, not shipped
 export const checkout = () => withSession(() => orders.createFromCart().then(unwrap));
 ```
+
+**Sign-in detection is by `role`, never by token presence.** A ghost holds a real
+token, so "has a token" is not "is signed in". `GET /auth/me` nests the shopper at
+`data.data.user`; treat `role: "ghost"` (and `guest`) as signed out. See §8.
 
 **Shape notes (the API is loosely typed — always guard):**
 - `products.list` → `{ products, pagination, statistics, catalogType }`.
@@ -300,6 +309,20 @@ Booleans: read them through a `truthy()` helper since they may arrive as
 | `ecommerce` | `product` | products + variants, shipping |
 | `restaurant` | `food` | menu items + add-ons |
 | `business` | `service` | services + add-ons, **no shipping/variants** |
+| `digital` | `digital` | digital products (books, PDFs, courses), **no shipping**; the buyer reads or downloads what they bought |
+
+`digital` is a real catalog type in the store API
+(`normalizeCatalogType` returns it, and deliberately does not fall through to
+`product`). It needs different copy and different flows, not a recoloured shop:
+
+- **No shipping, ever.** No address step, no delivery estimate, no "track your
+  order". A digital order is complete once it is paid.
+- **`/library` is the buyer's shelf** of what they own, and it is an automatic
+  route a digital theme usually claims (see §6 and §4 `routeOverrides`).
+- **"Read" or "Download", never "Add to cart" language** for something already
+  owned. Ownership is per buyer, so gate those screens on a signed-in shopper.
+- A digital product still uses `productId` in the cart, with no `variantId`
+  unless the store models editions that way.
 
 Resolve mode **synchronously** to avoid a first-paint flash: explicit override
 var → injected `type`/`catalogType` → default `ecommerce`. Keep per-mode COPY +
@@ -307,6 +330,10 @@ LABELS maps and branch the cart payload (`productId`+`variantId` vs `serviceId`+
 `selectedAddons`) on `itemType`. As a last resort (auto mode, untyped dev shop),
 detect once via a light `/products?limit=1` call and write it back with
 `updateSalesiveConfig`.
+
+A theme that only supports some types must say so in `shopTypes` rather than
+pretending: a `digital` store installed on a shipping-first theme produces an
+empty, confusing checkout.
 
 ---
 
@@ -514,8 +541,24 @@ retry timer on cleanup.
 
 ## 11. Design quality — don't ship generic
 
-Themes are judged on craft. Invoke the **frontend-design** skill for visual
-work. Principles that worked:
+Themes are judged on craft. **Invoke a design skill before you start styling**,
+not after you have already committed. Pick by what you need:
+
+| Skill | Reach for it when |
+|---|---|
+| **impeccable** | You want one pass that designs, critiques and polishes: audit, simplify, harden, animate. The best default when starting a whole theme. |
+| **frontend-design** | You are building the interface and want a distinctive, production-grade result rather than a template look. |
+| **interaction-design** | The theme works but feels dead: microinteractions, transitions, hover and feedback states. |
+| **ui-animation** | Motion specifically: springs, gestures, drag, clip-path reveals. Debug an animation that janks. |
+| **landing-page-design** | The home page is the product. Hero formula, above-the-fold layout, CTA psychology. |
+| **web-design-guidelines** | A review pass: accessibility, contrast, focus states, semantics. Run it on finished work. |
+| **web-perf** | Measure real Core Web Vitals with Chrome DevTools before calling a theme fast. |
+| **react-doctor** | Catch React mistakes before you commit: effect bugs, key misuse, stale closures. |
+
+That list is a menu, not a checklist. Use the one or two that match the job; a
+theme does not need all eight.
+
+Principles that held up across every theme in the batch:
 
 - **Commit to a point of view** (editorial, brutalist, luxe, playful) and carry
   it through type, spacing, borders, motion — not just color.
@@ -528,6 +571,11 @@ work. Principles that worked:
   broken images.
 - Keep all copy **config-driven with generic defaults** so it reads well for any
   store in the category, never just your test shop.
+
+**Derive tokens from config, and never let a colour helper throw.** A theme that
+reads a merchant colour must validate it before use: a missing or malformed hex
+is common, and a contrast helper called with `undefined` blanks the whole
+storefront inside the error boundary. Fall back to a designed value.
 
 ---
 
