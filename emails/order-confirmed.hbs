@@ -1,0 +1,19 @@
+---
+subject: Order {{order.number}} is confirmed
+preheader: Thanks for shopping with {{store.name}}
+---
+<h1 style="margin:0 0 16px;font-size:22px">Thank you, {{default customer.firstName "there"}}</h1>
+<p style="margin:0 0 24px;line-height:1.5">We have received your order <strong>{{order.number}}</strong> placed on {{order.dateFormatted}}.</p>
+<table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="font-size:14px">
+  {{#each order.items}}
+  <tr>
+    <td style="padding:8px 0;border-bottom:1px solid #e5e7eb">{{name}}{{#if variant}} ({{variant}}){{/if}} x {{quantity}}</td>
+    <td align="right" style="padding:8px 0;border-bottom:1px solid #e5e7eb">{{totalFormatted}}</td>
+  </tr>
+  {{/each}}
+  <tr>
+    <td style="padding:12px 0;font-weight:bold">Total</td>
+    <td align="right" style="padding:12px 0;font-weight:bold">{{order.totalFormatted}}</td>
+  </tr>
+</table>
+<p style="margin:24px 0 0"><a href="{{order.url}}" style="color:#0d65d9">View your order</a></p>

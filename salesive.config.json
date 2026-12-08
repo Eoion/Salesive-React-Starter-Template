@@ -34,5 +34,11 @@
         "color-warning": "#ffc107",
         "color-error": "#dc3545",
         "color-info": "#17a2b8"
+    },
+    "backend": {
+        "egress": [],
+        "secrets": [],
+        "scopes": [],
+        "routes": []
     }
 }

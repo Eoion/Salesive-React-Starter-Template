@@ -637,6 +637,63 @@ default lets it expand past the container).
 
 ---
 
+## Theme emails and backend functions (optional)
+
+Two optional folders at the project root ship with the theme inside `.salesive/`.
+They are checked by `salesive validate` and `salesive cook`, reviewed with the
+theme, never served. Docs: "Email templates" and "Theme backend functions".
+
+### `emails/` (Handlebars)
+
+- `emails/<key>.hbs`, one per key: `order-confirmed`, `shipment-update`,
+  `digital-purchase`, `digital-access-expiring`, `digital-access-expired`,
+  `digital-renewal-upcoming`, `digital-renewal-failed`, `chat-message`,
+  `login-code` (shopper OTP only). No file for a key = Salesive's own email.
+- `emails/layout.hbs` wraps every email and workflow emails; it must contain
+  `{{{body}}}` exactly once. `emails/partials/<name>.hbs` used as `{{> name}}`
+  (max 30, static names only).
+- Optional front matter on key files: `subject:` and `preheader:` only.
+- Context: `store`, `customer` (may be null), `theme.settings`, `links`, `year`,
+  plus per key (`order`, `shipment`, `item`, `access`, `renewal`, `message`,
+  `code`). Money has a `...Formatted` twin. `login-code` must show `{{code}}`.
+- Only allowed helpers (`if unless each with lookup eq ne gt gte lt lte and or
+  not default upper lower capitalize truncate formatMoney formatDate join`).
+  Unescaped `{{{ }}}` only for `body` (layout) and `message.html`. No dynamic or
+  inline partials, no decorators. Limits: 100 KB a file, 1 MB total, 50 files.
+- Inline styles and tables, as for any email. A render failure falls back to
+  Salesive's email, so a theme can never drop a message.
+- `salesive emails preview [key] [--open] [--out dir]` renders with sample data.
+  Merchants turn theme emails on or off (all, or per email) and can take emails
+  from another theme they own, in Settings > Emails, with preview and test send.
+
+### `functions/` (backend routes at `/_fn/<route>`)
+
+- `functions/hello.ts` is `/_fn/hello`; `ai/chat.ts` is `/_fn/ai/chat`;
+  `index` is dropped; any path segment starting with `_` is shared code, not a
+  route. Segments `[a-z0-9-]`, depth at most 4, at most 50 routes.
+- `export default async function handler(req, res, ctx)`, or return a `Response`.
+  `ctx`: `store`, `customer` (null for guests, check it), `theme`, `settings`,
+  `preview`, `env` (developer secrets), `secrets.get(name)` (merchant secret,
+  async), `storage` (KV shared by every store on the theme, so put
+  `ctx.store.id` in keys), `api` (Salesive API as the store), `forward`.
+- Declare permissions in `salesive.config.json` `backend`: `egress` (hosts
+  `fetch` may call, https:443 only), `secrets` (developer secret names),
+  `scopes` (API scopes for `ctx.api`), `routes` (forward routes to your own
+  server, signed with `X-Salesive-Signature`). Merchant secrets are fields
+  `{ "id": "...", "type": "secret" }` in `salesive.form.json`, no `default`.
+- Web APIs only in production (no `fs`, no `process`, no Node built ins). Limits:
+  2 s CPU, 150 MB, 2 MB a function, 1 MB request, 10 MB response, 20 fetches and
+  200 bridge calls per call, 429 over the rate limits.
+- Developer secrets: `salesive secrets set|list|unset NAME`, `salesive secrets
+  forward-key [--rotate]`; values are never passed as arguments. Logs:
+  `salesive logs [--route r] [--limit n] [--json]`.
+- `salesive dev` serves `/_fn/*` locally. Merchants must consent to scopes,
+  egress hosts and merchant secret keys when they activate the theme. A preview
+  of a theme that is not active runs with no `ctx.api` and no customer. A new
+  version runs on other stores only after admin approval.
+
+---
+
 ## 14. Deploy
 
 ```bash
