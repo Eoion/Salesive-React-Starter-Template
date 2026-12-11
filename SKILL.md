@@ -165,10 +165,58 @@ session is still a session, so "has a token" is not "is signed in". `GET
 - Product ids: `p._id || p.id`; images: `p.images?.length ? p.images : [p.image]`.
 - **Dead image URLs are common.** Give every `<img>` an `onError` that swaps to
   a placeholder data-URI **once** (guard with a dataset flag to avoid loops).
-- Money/currency comes from the store config (`currency.symbol`), not a constant.
+- Money/currency is **per shopper** and already converted by the server: see §2a.
 - Rate limited? `429` → retry with backoff.
 
 ---
+
+## 2a. Money and shopper currency (Salesive is international)
+
+Salesive stores sell worldwide. A naira store opened from the US shows dollars,
+from the UK pounds, and the shopper pays in that currency. **The server does all
+of it. The theme converts nothing**; it only formats the numbers it receives
+with the currency it receives.
+
+- **Store API answers in the shopper's currency.** `/products` (list, detail,
+  category, add-ons), `/cart` and `/wishlist` come back already converted. Every
+  item carries `currency` and `currencyCode` (e.g. `"USD"`, or the store code when
+  nothing is converted), `shop.currency` and the cart `currency` are
+  `{ code, symbol, name }`, and `data.priceCurrency` / `data.priceBase` plus the
+  `X-Salesive-Price-Currency` header name the codes.
+- **Page config is per visitor.** `window.SALESIVE_CONFIG.variables.currency` is the
+  shopper's currency, `variables.storeCurrency` the store's own (set only when
+  they differ), and `variables.shopperCurrency` has `current`, `base`, `source`
+  (`override` | `auto` | `store`), `available`, `showSwitcher`, `serverConverted`.
+- **Format with `Intl` and the code you were given**, letting the currency pick
+  its decimals:
+
+  ```js
+  const fmt = (amount, code = window.SALESIVE_CONFIG?.variables?.currency?.code || "NGN") =>
+    new Intl.NumberFormat(undefined, { style: "currency", currency: code }).format(amount);
+  // per item: fmt(p.price, p.currencyCode)
+  ```
+
+- **Never** hardcode `₦`/`$`, fall back to `?? "NGN"` when a code is present,
+  force `maximumFractionDigits: 0` (`$34.99` must not show `$35`; XOF/XAF must not
+  show `.00`), or convert prices again (old `salesive-dev-tools/currency`
+  `convert()`/`formatPrice` on API prices = double conversion).
+- **Orders**: `POST /orders/from-cart` charges in the resolved shopper currency by
+  itself; no currency param needed. Show order amounts as stored, in
+  `order.currency` (foreign orders also carry `fx` and `base`). Optional guards:
+  `expectedTotal` (items subtotal the cart showed) → `409 PRICE_CHANGED`;
+  `currency` → `409 CURRENCY_CHANGED`. Foreign-currency orders pay by card only.
+- **The currency button is the platform's**, bottom left, never on `/checkout`.
+  Only hide it (`<html data-salesive-currency-switcher="off">`) if the theme ships
+  its own switcher built on `GET/PUT/DELETE /storefront/currency`.
+- **Digital stores never convert.** Webhooks and the app API stay in store currency.
+- **Safety net, not a licence:** the platform script redraws `Intl` formats that
+  name the store code and lone `"₦"` text nodes for old themes. New work formats
+  correctly. A theme that does its own currency handling must be added to
+  `CURRENCY_AWARE_THEMES` in salesive-static-server `src/utils/serverCurrency.js`.
+- **Test** with the button: pick USD and GBP, reload (choice sticks), and check a
+  zero-decimal currency (XOF) and a price with cents.
+
+Full docs: https://docs.salesive.com/shopper-currency
 
 ## 3. Content & branding (`salesive-dev-tools`)
 
@@ -711,6 +759,7 @@ deploying. Commit/push and deploy only when the user asks.
 ## 15. Definition of done
 
 - [ ] `npx eslint src/` and `npm run build` both clean.
+- [ ] Prices formatted with `Intl` + the given currency code (no `₦`, no 0-decimal force, no client-side conversion); checked in USD, GBP and XOF
 - [ ] No hardcoded store-specific text/colors/currency — all config-driven with
       generic defaults; identity from `storeIdentity`.
 - [ ] Every nav/footer/CTA link resolves; no fabricated claims.
