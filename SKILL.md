@@ -205,9 +205,12 @@ with the currency it receives.
   `order.currency` (foreign orders also carry `fx` and `base`). Optional guards:
   `expectedTotal` (items subtotal the cart showed) → `409 PRICE_CHANGED`;
   `currency` → `409 CURRENCY_CHANGED`. Foreign-currency orders pay by card only.
-- **The currency button is the platform's**, bottom left, never on `/checkout`.
-  Only hide it (`<html data-salesive-currency-switcher="off">`) if the theme ships
-  its own switcher built on `GET/PUT/DELETE /storefront/currency`.
+- **The currency button is the chat widget's**, bottom left in the chat colours,
+  never on `/checkout`. Only hide it (`SalesiveWidget.currency.hide()` or
+  `<html data-salesive-currency-switcher="off">`) if the theme ships its own
+  switcher, built on `SalesiveWidget.currency.get()/set(code)/reset()` or
+  `GET/PUT/DELETE /storefront/currency`. `SalesiveWidget.chat.hide()` no longer
+  hides it.
 - **Digital stores never convert.** Webhooks and the app API stay in store currency.
 - **Safety net, not a licence:** the platform script redraws `Intl` formats that
   name the store code and lone `"₦"` text nodes for old themes. New work formats
