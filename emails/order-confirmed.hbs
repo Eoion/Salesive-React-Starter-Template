@@ -7,13 +7,54 @@ preheader: Thanks for shopping with {{store.name}}
 <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="font-size:14px">
   {{#each order.items}}
   <tr>
-    <td style="padding:8px 0;border-bottom:1px solid #e5e7eb">{{name}}{{#if variant}} ({{variant}}){{/if}} x {{quantity}}</td>
-    <td align="right" style="padding:8px 0;border-bottom:1px solid #e5e7eb">{{totalFormatted}}</td>
+    <td style="padding:8px 0;border-bottom:1px solid #e5e7eb">
+      {{name}}{{#if variant}} ({{variant}}){{/if}}<br>
+      <span style="color:#6b7280">Qty {{quantity}} &times; {{unitPriceFormatted}}</span>
+    </td>
+    <td align="right" valign="top" style="padding:8px 0;border-bottom:1px solid #e5e7eb">{{totalFormatted}}</td>
   </tr>
   {{/each}}
   <tr>
-    <td style="padding:12px 0;font-weight:bold">Total</td>
-    <td align="right" style="padding:12px 0;font-weight:bold">{{order.totalFormatted}}</td>
+    <td style="padding:12px 0 4px;color:#6b7280">Subtotal</td>
+    <td align="right" style="padding:12px 0 4px">{{order.subtotalFormatted}}</td>
+  </tr>
+  {{#if order.shipping}}
+  <tr>
+    <td style="padding:4px 0;color:#6b7280">Shipping</td>
+    <td align="right" style="padding:4px 0">{{order.shippingFormatted}}</td>
+  </tr>
+  {{/if}}
+  {{#if order.discount}}
+  <tr>
+    <td style="padding:4px 0;color:#6b7280">Discount</td>
+    <td align="right" style="padding:4px 0">-{{order.discountFormatted}}</td>
+  </tr>
+  {{/if}}
+  {{#if order.tax}}
+  <tr>
+    <td style="padding:4px 0;color:#6b7280">Tax</td>
+    <td align="right" style="padding:4px 0">{{order.taxFormatted}}</td>
+  </tr>
+  {{/if}}
+  {{#if order.fee}}
+  <tr>
+    <td style="padding:4px 0;color:#6b7280">Service fee</td>
+    <td align="right" style="padding:4px 0">{{order.feeFormatted}}</td>
+  </tr>
+  {{/if}}
+  <tr>
+    <td style="padding:12px 0;font-weight:bold;border-top:1px solid #e5e7eb">Total</td>
+    <td align="right" style="padding:12px 0;font-weight:bold;border-top:1px solid #e5e7eb">{{order.totalFormatted}}</td>
   </tr>
 </table>
+{{#with order.shippingAddress}}
+<p style="margin:24px 0 0;line-height:1.5">
+  <strong>Delivering to</strong><br>
+  {{name}}<br>
+  {{line1}}{{#if line2}}<br>{{line2}}{{/if}}<br>
+  {{city}}{{#if state}}, {{state}}{{/if}}<br>
+  {{country}}
+</p>
+{{/with}}
+{{#if order.paymentMethod}}<p style="margin:16px 0 0;color:#6b7280">Paid with {{order.paymentMethod}}</p>{{/if}}
 <p style="margin:24px 0 0"><a href="{{order.url}}" style="color:#0d65d9">View your order</a></p>
